@@ -1,0 +1,404 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>OBS Dock — Excel → Text Sources</title>
+    <style>
+      :root {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Inter, 'Helvetica Neue', sans-serif;
+      }
+      html,
+      body {
+        height: 100%;
+        margin: 0;
+        background: linear-gradient(180deg,#071337 0%, #051027 100%);
+        color: #e6eef8;
+        line-height: 1.6;
+      }
+      .app {
+        max-width: 1100px;
+        margin: 18px auto;
+        padding: 16px;
+      }
+      .card {
+        background: rgba(3,16,40,0.75);
+        border-radius: 12px;
+        padding: 14px;
+        box-shadow: 0 8px 30px rgba(2,6,23,0.6);
+        border: 1px solid rgba(255,255,255,0.03);
+      }
+      header {
+        display: flex;
+        gap: 12px;
+        align-items: center;
+        margin-bottom: 12px;
+        justify-content: space-between;
+      }
+      h1 {
+        font-size: 20px;
+        margin: 0;
+        background: linear-gradient(90deg, #ffffff, #a8c5ff);
+        -webkit-background-clip: text;
+        -webkit-text-fill-color: transparent;
+        background-clip: text;
+        font-weight: 700;
+        letter-spacing: -0.5px;
+      }
+      .subtitle { 
+        font-size: 14px;
+        color: #a8b8cc;
+        line-height: 1.5;
+        font-weight: 400;
+      }
+      label { 
+        font-size: 13px;
+        font-weight: 500;
+        color: #d0dce8;
+        display: block;
+        margin-bottom: 4px;
+      }
+      input,select,button { 
+        padding: 8px 12px;
+        border-radius: 8px;
+        border: 1px solid rgba(255,255,255,0.04);
+        background: #021026;
+        color: #e6eef8;
+        font-size: 13px;
+        font-family: inherit;
+      }
+      input[type=file]{ padding:6px }
+      button:hover { background:#031a3d;box-shadow:0 4px 12px rgba(99,102,241,0.2);border-color:rgba(99,102,241,0.3);transition:all 0.2s }
+      button:active { transform:scale(0.98) }
+      input:focus,select:focus,button:focus { outline:none;border-color:rgba(99,102,241,0.5);box-shadow:0 0 8px rgba(99,102,241,0.2) }
+      .grid { display:grid; grid-template-columns: 1fr 360px; gap:14px }
+      .tableWrap { margin-top:12px; max-height:480px; overflow:auto }
+      table { 
+        width: 100%; 
+        border-collapse: collapse; 
+        font-size: 13px;
+        text-align: left;
+      }
+      thead th { 
+        position: sticky; 
+        top: 0; 
+        background: linear-gradient(180deg,#06203a,#021025); 
+        padding: 10px 8px;
+        text-align: left;
+        font-weight: 600;
+        color: #a8c5ff;
+        border-bottom: 2px solid rgba(99,102,241,0.3);
+      }
+      tbody tr { 
+        cursor: pointer;
+        transition: background-color 0.15s ease;
+      }
+      tbody tr:hover { 
+        background: rgba(99,102,241,0.08);
+      }
+      td,th { 
+        padding: 10px 8px;
+        border-bottom: 1px dashed rgba(255,255,255,0.03);
+      }
+      td.idCol { width:56px; color:#9fb0cc }
+      .row { display:flex; gap:8px; align-items:center }
+      .small { 
+        font-size: 12px; 
+        color: #9fb0cc;
+        line-height: 1.4;
+      }
+      .btn { 
+        cursor: pointer;
+        font-weight: 500;
+      }
+      .controls { 
+        display:flex; 
+        gap:8px; 
+        align-items:center;
+      }
+      .muted { 
+        color: #8fa5c6;
+        font-weight: 500;
+      }
+      .selected { background: rgba(99,102,241,0.15) !important; outline: 2px solid rgba(99,102,241,0.4); outline-offset: -1px; }
+      .preview {
+        background: linear-gradient(135deg, rgba(99,102,241,0.12), rgba(99,102,241,0.04));
+        border: 1px solid rgba(99,102,241,0.25);
+        border-radius: 8px;
+        padding: 10px;
+        margin-top: 10px;
+        max-height: 200px;
+        overflow-y: auto;
+        box-shadow: inset 0 2px 8px rgba(0,0,0,0.3);
+      }
+      .previewRow {
+        display: flex;
+        gap: 8px;
+        padding: 8px;
+        margin-bottom: 6px;
+        background: rgba(2,16,38,0.6);
+        border-radius: 6px;
+        font-size: 12px;
+        border-left: 3px solid rgba(99,102,241,0.4);
+        line-height: 1.4;
+      }
+      .previewLabel {
+        color: #6366f1;
+        font-weight: 700;
+        min-width: 100px;
+        word-break: break-word;
+      }
+      .previewValue {
+        color: #cfe6ff;
+        flex: 1;
+        word-break: break-all;
+      }
+      textarea {
+        width: 100%;
+        height: 100px;
+        padding: 8px;
+        border-radius: 8px;
+        border: 1px solid rgba(255,255,255,0.04);
+        background: #021026;
+        color: #9fb0cc;
+        font-size: 11px;
+        font-family: 'Courier New', monospace;
+        resize: vertical;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="app">
+      <div class="card">
+        <header>
+          <div>
+            <h1>Skibdi Toliet</h1>
+            <div class="subtitle">Vibecode by regenxy skibdi toliet</div>
+          </div>
+          <div class="controls">
+            <label class="muted">Selected:</label>
+            <div id="selectedRowDisplay" class="small">—</div>
+            <button id="prevRow" class="btn">◀</button>
+            <button id="nextRow" class="btn">▶</button>
+          </div>
+        </header>
+
+        <div class="grid">
+          <div>
+            <label>Load Excel file:</label>
+            <input id="fileInput" type="file" accept=".xlsx,.xls" />
+            <div style="margin-top:8px; display:flex; gap:8px; align-items:center">
+              <label class="muted" style="margin-right:6px">Sheet</label>
+              <select id="sheetSelect" style="flex:1"><option value="">No file</option></select>
+            </div>
+            <div id="tableWrap" class="tableWrap"></div>
+            <div id="previewBox" class="preview" style="display:none">
+              <div style="font-size:12px;color:#9fb0cc;font-weight:600;margin-bottom:8px">Preview</div>
+              <div id="previewContent"></div>
+            </div>
+          </div>
+
+          <aside>
+            <div class="card" style="padding:10px;background:transparent;box-shadow:none">
+              <div style="font-weight:600;margin-bottom:6px">OBS WebSocket</div>
+              <div class="row"><label>Host</label><input id="obsHost" value="localhost" /></div>
+              <div class="row" style="margin-top:6px"><label>Port</label><input id="obsPort" value="4455" style="width:90px" /></div>
+              <div class="row" style="margin-top:6px"><label>Password</label><input id="obsPassword" type="password" /></div>
+              <div style="display:flex;gap:8px;margin-top:8px">
+                <button id="connectObs" class="btn">Connect</button>
+              </div>
+              <div id="obsStatus" class="small" style="margin-top:6px">Not connected</div>
+
+              <hr style="margin:10px 0;border-color:rgba(255,255,255,0.04)" />
+              <div style="font-weight:600;margin-bottom:6px">Required Columns</div>
+              <div class="small" style="margin-bottom:8px">Excel must have these headers:</div>
+              <div style="background:rgba(2,16,38,0.5);border-radius:6px;padding:8px;font-size:11px;color:#a8b8cc;line-height:1.5">
+                <div>ห้อง → text_room</div>
+                <div>นักเรียนคนที่ 1 → text_student_1</div>
+                <div>นักเรียนคนที่ 2 → text_student_2</div>
+                <div>ครูที่ปรึกษาคนที่ 1 → text_teacher_1</div>
+                <div>ครูที่ปรึกษาคนที่ 2 → text_teacher_2</div>
+                <div>ครูที่ปรึกษาคนที่ 3 → text_teacher_3</div>
+              </div>
+
+              <hr style="margin:10px 0;border-color:rgba(255,255,255,0.04)" />
+
+              <hr style="margin:10px 0;border-color:rgba(255,255,255,0.04)" />
+              <label>Logs</label>
+              <textarea id="log" readonly></textarea>
+            </div>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/obs-websocket-js@5.0.2/dist/obs-ws.min.js"></script>
+    <script>
+      let workbook = null, sheetsData = {}, currentSheetName = null, dataRows = [], obs = null;
+      const logEl = document.getElementById('log');
+      let selectedRowIndex = 1;
+
+      const REQUIRED_MAPPING = {
+        'ห้อง': 'text_room',
+        'นักเรียนคนที่ 1': 'text_student_1',
+        'นักเรียนคนที่ 2': 'text_student_2',
+        'ครูที่ปรึกษาคนที่ 1': 'text_teacher_1',
+        'ครูที่ปรึกษาคนที่ 2': 'text_teacher_2',
+        'ครูที่ปรึกษาคนที่ 3': 'text_teacher_3'
+      };
+      const REQUIRED_HEADERS = Object.keys(REQUIRED_MAPPING);
+
+      function log(t){
+        logEl.value = '['+new Date().toLocaleTimeString()+'] '+t+'\n'+logEl.value;
+      }
+
+      document.getElementById('fileInput').addEventListener('change', async (e)=>{
+        const f = e.target.files[0];
+        if(!f) return;
+        const ab = await f.arrayBuffer();
+        workbook = XLSX.read(ab, { type: 'array' });
+        sheetsData = {};
+        workbook.SheetNames.forEach(name => {
+          try{
+            sheetsData[name] = XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1 }) || [];
+          }catch(err){ sheetsData[name] = []; }
+        });
+        const sheetSelect = document.getElementById('sheetSelect');
+        sheetSelect.innerHTML = '';
+        workbook.SheetNames.forEach((name)=>{
+          const o = document.createElement('option'); o.value = name; o.textContent = name; sheetSelect.appendChild(o);
+        });
+        currentSheetName = workbook.SheetNames[0];
+        dataRows = sheetsData[currentSheetName] || [];
+        
+        if(dataRows.length > 0){
+          const headers = dataRows[0];
+          const missing = REQUIRED_HEADERS.filter(h => !headers.includes(h));
+          if(missing.length > 0){
+            log('ERROR: Missing columns: ' + missing.join(', '));
+            dataRows = [];
+            document.getElementById('tableWrap').innerHTML = '<div class="small" style="color:#ff6b6b">❌ Missing: ' + missing.join(', ') + '</div>';
+            return;
+          }
+          log('✓ All required columns found');
+        }
+        
+        selectedRowIndex = dataRows.length>1?1:0;
+        renderTable();
+        updateSelectedDisplay();
+
+        sheetSelect.addEventListener('change', ()=>{
+          currentSheetName = sheetSelect.value;
+          dataRows = sheetsData[currentSheetName] || [];
+          selectedRowIndex = dataRows.length>1?1:0;
+          renderTable();
+          updateSelectedDisplay();
+        });
+      });
+
+      function renderTable(){
+        const wrap = document.getElementById('tableWrap');
+        if(!dataRows.length){ wrap.innerHTML = '<div class="small">No sheet loaded</div>'; return }
+        const headers = dataRows[0];
+        let html = '<table><thead><tr><th>ID</th>';
+        headers.forEach(h=> html += '<th>'+ (h||'') +'</th>');
+        html += '</tr></thead><tbody>';
+        for(let r=1;r<dataRows.length && r<1000; r++){
+          const id = r;
+          html += '<tr data-rowid="'+id+'">';
+          html += '<td class="idCol">#'+id+'</td>';
+          for(let c=0;c<headers.length;c++) html += '<td>'+ (dataRows[r][c]||'') +'</td>';
+          html += '</tr>';
+        }
+        html += '</tbody></table>';
+        wrap.innerHTML = html;
+
+        wrap.querySelectorAll('tbody tr').forEach(tr=>{
+          tr.addEventListener('click', ()=>{
+            const id = parseInt(tr.getAttribute('data-rowid'),10);
+            selectedRowIndex = id;
+            updateSelectedDisplay();
+            wrap.querySelectorAll('tbody tr').forEach(x=> x.classList.remove('selected'));
+            tr.classList.add('selected');
+            pushRowById(id);
+          });
+        });
+      }
+
+      function updateSelectedDisplay(){
+        const el = document.getElementById('selectedRowDisplay');
+        const previewBox = document.getElementById('previewBox');
+        const previewContent = document.getElementById('previewContent');
+        if(!dataRows.length || selectedRowIndex <= 0 || selectedRowIndex >= dataRows.length){
+          el.textContent = '—';
+          previewBox.style.display = 'none';
+        } else {
+          const row = dataRows[selectedRowIndex];
+          el.textContent = '#'+selectedRowIndex;
+          let prevHtml = '';
+          dataRows[0].forEach((header,i)=>{
+            const value = row[i] || '';
+            prevHtml += '<div class="previewRow"><div class="previewLabel">'+(header||('Col '+(i+1)))+'</div><div class="previewValue">'+value+'</div></div>';
+          });
+          previewContent.innerHTML = prevHtml;
+          previewBox.style.display = 'block';
+        }
+      }
+
+      document.getElementById('prevRow').addEventListener('click', ()=>{
+        if(!dataRows.length) return; selectedRowIndex = Math.max(1, selectedRowIndex-1); updateSelectedDisplay(); highlightRow();
+      });
+      document.getElementById('nextRow').addEventListener('click', ()=>{
+        if(!dataRows.length) return; selectedRowIndex = Math.min(dataRows.length-1, selectedRowIndex+1); updateSelectedDisplay(); highlightRow();
+      });
+      function highlightRow(){
+        const wrap = document.getElementById('tableWrap');
+        wrap.querySelectorAll('tbody tr').forEach(x=> x.classList.remove('selected'));
+        const tr = wrap.querySelector('tbody tr[data-rowid="'+selectedRowIndex+'"]');
+        if(tr) tr.classList.add('selected');
+      }
+
+      document.getElementById('connectObs').addEventListener('click', async ()=>{
+        const host = document.getElementById('obsHost').value;
+        const port = document.getElementById('obsPort').value;
+        const pass = document.getElementById('obsPassword').value;
+        obs = new OBSWebSocket();
+        try{
+          await obs.connect(`ws://${host}:${port}`, pass);
+          log('Connected to OBS');
+          document.getElementById('obsStatus').textContent = 'Connected ✓';
+        }catch(e){ 
+          log('Connect failed: '+ (e.message||e)); 
+          document.getElementById('obsStatus').textContent='Connection failed';
+        }
+      });
+
+      document.getElementById('pushSelected').addEventListener('click', ()=> pushRowById(selectedRowIndex));
+
+      async function pushRowById(id){
+        if(!obs){ log('Not connected'); return }
+        if(!dataRows.length){ log('No data loaded'); return }
+        if(!id || id<=0 || id>=dataRows.length){ log('Invalid row id: '+id); return }
+        const row = dataRows[id] || [];
+        const headers = dataRows[0];
+        
+        for(const [excelHeader, obsSource] of Object.entries(REQUIRED_MAPPING)){
+          const colIndex = headers.indexOf(excelHeader);
+          if(colIndex === -1) continue;
+          const value = row[colIndex] || '';
+          try{
+            await obs.call('SetInputSettings', { 
+              inputName: obsSource, 
+              inputSettings: { text: value }, 
+              overlay: true 
+            });
+            log('✓ '+obsSource+' = "'+value+'"');
+          }catch(e){ 
+            log('✗ '+obsSource+': '+(e.message||e)); 
+          }
+        }
+      }
+    </script>
+  </body>
+</html>
