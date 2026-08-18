@@ -180,6 +180,7 @@
             <div id="selectedRowDisplay" class="small">—</div>
             <button id="prevRow" class="btn">◀</button>
             <button id="nextRow" class="btn">▶</button>
+            <button id="pushSelected" class="btn">Push to OBS</button>
           </div>
         </header>
 
@@ -188,8 +189,9 @@
             <label>Load Excel file:</label>
             <input id="fileInput" type="file" accept=".xlsx,.xls" />
             <div style="margin-top:8px; display:flex; gap:8px; align-items:center">
-              <label class="muted" style="margin-right:6px">Sheet</label>
-              <select id="sheetSelect" style="flex:1"><option value="">No file</option></select>
+              <label class="muted" style="margin-right:6px">Level</label>
+              <select id="levelSelect" style="flex:1"><option value="">No file</option></select>
+              <input id="searchInput" placeholder="Search room / name" style="flex:1" />
             </div>
             <div id="tableWrap" class="tableWrap"></div>
             <div id="previewBox" class="preview" style="display:none">
@@ -210,8 +212,8 @@
               <div id="obsStatus" class="small" style="margin-top:6px">Not connected</div>
 
               <hr style="margin:10px 0;border-color:rgba(255,255,255,0.04)" />
-              <div style="font-weight:600;margin-bottom:6px">Required Columns</div>
-              <div class="small" style="margin-bottom:8px">Excel must have these headers:</div>
+              <div style="font-weight:600;margin-bottom:6px">OBS Text Sources</div>
+              <div class="small" style="margin-bottom:8px">Each room pushes 2 students + up to 3 teachers:</div>
               <div style="background:rgba(2,16,38,0.5);border-radius:6px;padding:8px;font-size:11px;color:#a8b8cc;line-height:1.5">
                 <div>ห้อง → text_room</div>
                 <div>นักเรียนคนที่ 1 → text_student_1</div>
@@ -220,6 +222,7 @@
                 <div>ครูที่ปรึกษาคนที่ 2 → text_teacher_2</div>
                 <div>ครูที่ปรึกษาคนที่ 3 → text_teacher_3</div>
               </div>
+              <div class="small" style="margin-top:8px">Reads the ครูม.x / นร.ม.x sheet pairs and joins them by class (ชั้น).</div>
 
               <hr style="margin:10px 0;border-color:rgba(255,255,255,0.04)" />
 
@@ -235,130 +238,203 @@
     <script src="https://cdn.jsdelivr.net/npm/xlsx/dist/xlsx.full.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/obs-websocket-js@5.0.2/dist/obs-ws.min.js"></script>
     <script>
-      let workbook = null, sheetsData = {}, currentSheetName = null, dataRows = [], obs = null;
+      // ---- state -------------------------------------------------------
+      let records = [];        // merged room records
+      let visible = [];        // records after level/search filter
+      let selectedIndex = -1;  // index into `visible`
+      let obs = null;
       const logEl = document.getElementById('log');
-      let selectedRowIndex = 1;
 
-      const REQUIRED_MAPPING = {
-        'ห้อง': 'text_room',
-        'นักเรียนคนที่ 1': 'text_student_1',
-        'นักเรียนคนที่ 2': 'text_student_2',
-        'ครูที่ปรึกษาคนที่ 1': 'text_teacher_1',
-        'ครูที่ปรึกษาคนที่ 2': 'text_teacher_2',
-        'ครูที่ปรึกษาคนที่ 3': 'text_teacher_3'
+      const OBS_SOURCES = {
+        room: 'text_room',
+        student1: 'text_student_1',
+        student2: 'text_student_2',
+        teacher1: 'text_teacher_1',
+        teacher2: 'text_teacher_2',
+        teacher3: 'text_teacher_3'
       };
-      const REQUIRED_HEADERS = Object.keys(REQUIRED_MAPPING);
+
+      const ROOM_RE = /^ม\.\s*\d+\s*\/\s*\d+$/;
+      // "1.นายก 2. นางข 3) นางสาวค" and the odd "2 นางสาวง" (no dot)
+      const TEACHER_SPLIT_RE = /(?:^|\s)\d\s*[.)]\s*|(?:^|\s)\d\s+(?=[฀-๿A-Za-z])/;
 
       function log(t){
         logEl.value = '['+new Date().toLocaleTimeString()+'] '+t+'\n'+logEl.value;
       }
+      const clean = v => String(v==null?'':v).replace(/\s+/g,' ').trim();
+      const esc = s => String(s).replace(/[&<>"]/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+      const normRoom = v => clean(v).replace(/\s+/g,'');
+      const isRoom = v => ROOM_RE.test(clean(v));
+      // ม.1/2 -> 1.0002, for natural sorting
+      function roomKey(room){
+        const m = room.match(/^ม\.(\d+)\/(\d+)$/);
+        return m ? Number(m[1])*1000 + Number(m[2]) : 1e9;
+      }
+      const levelOf = room => (room.match(/^ม\.(\d+)\//) || [,''])[1];
 
-      document.getElementById('fileInput').addEventListener('change', async (e)=>{
-        const f = e.target.files[0];
-        if(!f) return;
-        const ab = await f.arrayBuffer();
-        workbook = XLSX.read(ab, { type: 'array' });
-        sheetsData = {};
-        workbook.SheetNames.forEach(name => {
+      function splitTeachers(cell){
+        return clean(cell).split(TEACHER_SPLIT_RE).map(clean).filter(Boolean);
+      }
+
+      // ---- parsing -----------------------------------------------------
+      // Teacher sheets (ครูม.x): one row per class, all advisors in a single cell
+      //   after the class cell. Student sheets (นร.ม.x): one row per student,
+      //   the name sits in the last filled cell before the class cell.
+      function buildRecords(workbook){
+        const map = new Map();
+        const get = room => {
+          if(!map.has(room)) map.set(room, { room, students: [], teachers: [] });
+          return map.get(room);
+        };
+
+        workbook.SheetNames.forEach(sheetName => {
+          let rows = [];
           try{
-            sheetsData[name] = XLSX.utils.sheet_to_json(workbook.Sheets[name], { header: 1 }) || [];
-          }catch(err){ sheetsData[name] = []; }
+            rows = XLSX.utils.sheet_to_json(workbook.Sheets[sheetName], { header: 1, defval: '' }) || [];
+          }catch(err){ return; }
+
+          const isTeacherSheet = /ครู/.test(sheetName) ||
+            rows.some(r => (r||[]).some(c => /ครูที่ปรึกษา/.test(clean(c))));
+
+          rows.forEach(row => {
+            if(!row) return;
+            const at = row.findIndex(isRoom);
+            if(at === -1) return;
+            const room = normRoom(row[at]);
+
+            if(isTeacherSheet){
+              const cell = row.slice(at+1).map(clean).find(Boolean);
+              if(!cell) return;
+              const list = splitTeachers(cell);
+              if(list.length) get(room).teachers = list;
+            } else {
+              const before = row.slice(0, at).map(clean)
+                .filter(v => v && !/^\d+$/.test(v));   // drop the running number column
+              const name = before[before.length-1];
+              if(name) get(room).students.push(name);
+            }
+          });
         });
-        const sheetSelect = document.getElementById('sheetSelect');
-        sheetSelect.innerHTML = '';
-        workbook.SheetNames.forEach((name)=>{
-          const o = document.createElement('option'); o.value = name; o.textContent = name; sheetSelect.appendChild(o);
+
+        return [...map.values()].sort((a,b)=> roomKey(a.room) - roomKey(b.room));
+      }
+
+      // ---- rendering ---------------------------------------------------
+      function applyFilter(){
+        const level = document.getElementById('levelSelect').value;
+        const q = clean(document.getElementById('searchInput').value).toLowerCase();
+        const prev = selectedIndex >= 0 ? visible[selectedIndex] : null;
+
+        visible = records.filter(r => {
+          if(level && levelOf(r.room) !== level) return false;
+          if(!q) return true;
+          return [r.room, ...r.students, ...r.teachers].join(' ').toLowerCase().includes(q);
         });
-        currentSheetName = workbook.SheetNames[0];
-        dataRows = sheetsData[currentSheetName] || [];
-        
-        if(dataRows.length > 0){
-          const headers = dataRows[0];
-          const missing = REQUIRED_HEADERS.filter(h => !headers.includes(h));
-          if(missing.length > 0){
-            log('ERROR: Missing columns: ' + missing.join(', '));
-            dataRows = [];
-            document.getElementById('tableWrap').innerHTML = '<div class="small" style="color:#ff6b6b">❌ Missing: ' + missing.join(', ') + '</div>';
-            return;
-          }
-          log('✓ All required columns found');
-        }
-        
-        selectedRowIndex = dataRows.length>1?1:0;
+
+        const keep = prev ? visible.indexOf(prev) : -1;
+        selectedIndex = keep !== -1 ? keep : (visible.length ? 0 : -1);
         renderTable();
         updateSelectedDisplay();
-
-        sheetSelect.addEventListener('change', ()=>{
-          currentSheetName = sheetSelect.value;
-          dataRows = sheetsData[currentSheetName] || [];
-          selectedRowIndex = dataRows.length>1?1:0;
-          renderTable();
-          updateSelectedDisplay();
-        });
-      });
+      }
 
       function renderTable(){
         const wrap = document.getElementById('tableWrap');
-        if(!dataRows.length){ wrap.innerHTML = '<div class="small">No sheet loaded</div>'; return }
-        const headers = dataRows[0];
-        let html = '<table><thead><tr><th>ID</th>';
-        headers.forEach(h=> html += '<th>'+ (h||'') +'</th>');
-        html += '</tr></thead><tbody>';
-        for(let r=1;r<dataRows.length && r<1000; r++){
-          const id = r;
-          html += '<tr data-rowid="'+id+'">';
-          html += '<td class="idCol">#'+id+'</td>';
-          for(let c=0;c<headers.length;c++) html += '<td>'+ (dataRows[r][c]||'') +'</td>';
-          html += '</tr>';
+        if(!visible.length){
+          wrap.innerHTML = '<div class="small">'+(records.length ? 'No rows match the filter' : 'No file loaded')+'</div>';
+          return;
         }
-        html += '</tbody></table>';
-        wrap.innerHTML = html;
+        let html = '<table><thead><tr><th>ID</th><th>ห้อง</th><th>นักเรียนคนที่ 1</th><th>นักเรียนคนที่ 2</th>'+
+                   '<th>ครูที่ปรึกษาคนที่ 1</th><th>ครูที่ปรึกษาคนที่ 2</th><th>ครูที่ปรึกษาคนที่ 3</th></tr></thead><tbody>';
+        visible.forEach((r,i)=>{
+          html += '<tr data-idx="'+i+'"'+(i===selectedIndex?' class="selected"':'')+'>';
+          html += '<td class="idCol">#'+(i+1)+'</td>';
+          [r.room, r.students[0], r.students[1], r.teachers[0], r.teachers[1], r.teachers[2]]
+            .forEach(v => html += '<td>'+esc(v || '')+'</td>');
+          html += '</tr>';
+        });
+        wrap.innerHTML = html + '</tbody></table>';
 
         wrap.querySelectorAll('tbody tr').forEach(tr=>{
           tr.addEventListener('click', ()=>{
-            const id = parseInt(tr.getAttribute('data-rowid'),10);
-            selectedRowIndex = id;
+            selectedIndex = parseInt(tr.getAttribute('data-idx'), 10);
+            highlightRow();
             updateSelectedDisplay();
-            wrap.querySelectorAll('tbody tr').forEach(x=> x.classList.remove('selected'));
-            tr.classList.add('selected');
-            pushRowById(id);
+            pushSelected();
           });
         });
+      }
+
+      function highlightRow(){
+        const wrap = document.getElementById('tableWrap');
+        wrap.querySelectorAll('tbody tr').forEach(x=> x.classList.remove('selected'));
+        const tr = wrap.querySelector('tbody tr[data-idx="'+selectedIndex+'"]');
+        if(tr){ tr.classList.add('selected'); tr.scrollIntoView({ block:'nearest' }); }
       }
 
       function updateSelectedDisplay(){
         const el = document.getElementById('selectedRowDisplay');
         const previewBox = document.getElementById('previewBox');
         const previewContent = document.getElementById('previewContent');
-        if(!dataRows.length || selectedRowIndex <= 0 || selectedRowIndex >= dataRows.length){
+        const rec = selectedIndex >= 0 ? visible[selectedIndex] : null;
+        if(!rec){
           el.textContent = '—';
           previewBox.style.display = 'none';
-        } else {
-          const row = dataRows[selectedRowIndex];
-          el.textContent = '#'+selectedRowIndex;
-          let prevHtml = '';
-          dataRows[0].forEach((header,i)=>{
-            const value = row[i] || '';
-            prevHtml += '<div class="previewRow"><div class="previewLabel">'+(header||('Col '+(i+1)))+'</div><div class="previewValue">'+value+'</div></div>';
-          });
-          previewContent.innerHTML = prevHtml;
-          previewBox.style.display = 'block';
+          return;
         }
+        el.textContent = rec.room + ' (#'+(selectedIndex+1)+'/'+visible.length+')';
+        const fields = [
+          ['ห้อง', rec.room],
+          ['นักเรียนคนที่ 1', rec.students[0] || ''],
+          ['นักเรียนคนที่ 2', rec.students[1] || ''],
+          ['ครูที่ปรึกษาคนที่ 1', rec.teachers[0] || ''],
+          ['ครูที่ปรึกษาคนที่ 2', rec.teachers[1] || ''],
+          ['ครูที่ปรึกษาคนที่ 3', rec.teachers[2] || '']
+        ];
+        previewContent.innerHTML = fields.map(([k,v])=>
+          '<div class="previewRow"><div class="previewLabel">'+esc(k)+'</div><div class="previewValue">'+esc(v || '—')+'</div></div>'
+        ).join('');
+        previewBox.style.display = 'block';
       }
 
-      document.getElementById('prevRow').addEventListener('click', ()=>{
-        if(!dataRows.length) return; selectedRowIndex = Math.max(1, selectedRowIndex-1); updateSelectedDisplay(); highlightRow();
-      });
-      document.getElementById('nextRow').addEventListener('click', ()=>{
-        if(!dataRows.length) return; selectedRowIndex = Math.min(dataRows.length-1, selectedRowIndex+1); updateSelectedDisplay(); highlightRow();
-      });
-      function highlightRow(){
-        const wrap = document.getElementById('tableWrap');
-        wrap.querySelectorAll('tbody tr').forEach(x=> x.classList.remove('selected'));
-        const tr = wrap.querySelector('tbody tr[data-rowid="'+selectedRowIndex+'"]');
-        if(tr) tr.classList.add('selected');
-      }
+      // ---- file loading ------------------------------------------------
+      document.getElementById('fileInput').addEventListener('change', async (e)=>{
+        const f = e.target.files[0];
+        if(!f) return;
+        const wb = XLSX.read(await f.arrayBuffer(), { type: 'array' });
+        records = buildRecords(wb);
 
+        const levelSelect = document.getElementById('levelSelect');
+        const levels = [...new Set(records.map(r => levelOf(r.room)))].sort((a,b)=>a-b);
+        levelSelect.innerHTML = '<option value="">ทุกระดับ</option>' +
+          levels.map(l => '<option value="'+l+'">ม.'+l+'</option>').join('');
+
+        if(!records.length){
+          log('ERROR: no class rows found — expected sheets like ครูม.1 / นร.ม.1');
+        } else {
+          const odd = records.filter(r => r.students.length !== 2 || !r.teachers.length);
+          log('✓ Loaded '+records.length+' rooms from '+wb.SheetNames.length+' sheets');
+          odd.forEach(r => log('! '+r.room+': '+r.students.length+' students, '+r.teachers.length+' teachers'));
+        }
+        selectedIndex = -1;
+        applyFilter();
+      });
+
+      document.getElementById('levelSelect').addEventListener('change', applyFilter);
+      document.getElementById('searchInput').addEventListener('input', applyFilter);
+
+      // ---- navigation --------------------------------------------------
+      function step(delta){
+        if(!visible.length) return;
+        selectedIndex = Math.min(visible.length-1, Math.max(0, selectedIndex + delta));
+        highlightRow();
+        updateSelectedDisplay();
+        pushSelected();
+      }
+      document.getElementById('prevRow').addEventListener('click', ()=> step(-1));
+      document.getElementById('nextRow').addEventListener('click', ()=> step(1));
+      document.getElementById('pushSelected').addEventListener('click', ()=> pushSelected(true));
+
+      // ---- OBS ---------------------------------------------------------
       document.getElementById('connectObs').addEventListener('click', async ()=>{
         const host = document.getElementById('obsHost').value;
         const port = document.getElementById('obsPort').value;
@@ -368,36 +444,37 @@
           await obs.connect(`ws://${host}:${port}`, pass);
           log('Connected to OBS');
           document.getElementById('obsStatus').textContent = 'Connected ✓';
-        }catch(e){ 
-          log('Connect failed: '+ (e.message||e)); 
-          document.getElementById('obsStatus').textContent='Connection failed';
+        }catch(e){
+          obs = null;
+          log('Connect failed: '+ (e.message||e));
+          document.getElementById('obsStatus').textContent = 'Connection failed';
         }
       });
 
-      document.getElementById('pushSelected').addEventListener('click', ()=> pushRowById(selectedRowIndex));
-
-      async function pushRowById(id){
-        if(!obs){ log('Not connected'); return }
-        if(!dataRows.length){ log('No data loaded'); return }
-        if(!id || id<=0 || id>=dataRows.length){ log('Invalid row id: '+id); return }
-        const row = dataRows[id] || [];
-        const headers = dataRows[0];
-        
-        for(const [excelHeader, obsSource] of Object.entries(REQUIRED_MAPPING)){
-          const colIndex = headers.indexOf(excelHeader);
-          if(colIndex === -1) continue;
-          const value = row[colIndex] || '';
+      async function pushSelected(verbose){
+        const rec = selectedIndex >= 0 ? visible[selectedIndex] : null;
+        if(!rec){ if(verbose) log('No row selected'); return; }
+        if(!obs){ if(verbose) log('Not connected to OBS'); return; }
+        const values = {
+          room: rec.room,
+          student1: rec.students[0] || '',
+          student2: rec.students[1] || '',
+          teacher1: rec.teachers[0] || '',
+          teacher2: rec.teachers[1] || '',
+          teacher3: rec.teachers[2] || ''
+        };
+        for(const [key, source] of Object.entries(OBS_SOURCES)){
           try{
-            await obs.call('SetInputSettings', { 
-              inputName: obsSource, 
-              inputSettings: { text: value }, 
-              overlay: true 
+            await obs.call('SetInputSettings', {
+              inputName: source,
+              inputSettings: { text: values[key] },
+              overlay: true
             });
-            log('✓ '+obsSource+' = "'+value+'"');
-          }catch(e){ 
-            log('✗ '+obsSource+': '+(e.message||e)); 
+          }catch(e){
+            log('✗ '+source+': '+(e.message||e));
           }
         }
+        log('→ '+rec.room+' pushed to OBS');
       }
     </script>
   </body>
